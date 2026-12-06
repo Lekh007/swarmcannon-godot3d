@@ -12,6 +12,7 @@ extends Node3D
 
 const AccountManagerScript := preload("res://scripts/account_manager.gd")
 const AccountModalScript := preload("res://scripts/account_modal.gd")
+const AppUpdateCheckerScript := preload("res://scripts/app_update_checker.gd")
 
 const TOP_HUD_HEIGHT := 48.0
 const BOT_HUD_HEIGHT := 56.0
@@ -27,6 +28,7 @@ var engine: SwarmEngine
 var renderer: SwarmRenderer3D
 var audio_synth: AudioSynth
 var account_manager: AccountManagerScript
+var update_checker: AppUpdateCheckerScript
 
 # Simulation & state
 var _state: int = STATE_TITLE
@@ -77,6 +79,7 @@ var _btn_title_account: AccountModalScript.AccountAvatarPill
 var _btn_title_sound: Button
 var _title_sound_icon: VectorIcon
 var _btn_title_settings: Button
+var _title_update_banner: AppUpdateCheckerScript.UpdateBanner
 
 # Active Gameplay Top HUD (single-row <= 52px)
 var _top_panel: MarginContainer
@@ -122,6 +125,7 @@ var _btn_pause_stages: Button
 var _btn_pause_quality: Button
 var _btn_pause_sound: Button
 var _btn_pause_perf: Button
+var _btn_pause_updates: Button
 var _btn_pause_restart: Button
 var _btn_pause_title: Button
 
@@ -844,6 +848,12 @@ func _ready() -> void:
 	)
 	account_manager.attach_http_host(self)
 
+	update_checker = AppUpdateCheckerScript.new()
+	update_checker.name = "AppUpdateChecker"
+	update_checker.setup(AppUpdateCheckerScript.APP_VERSION, AppUpdateCheckerScript.PACKAGE_ID)
+	add_child(update_checker)
+	update_checker.status_changed.connect(_on_update_status_changed)
+
 	renderer = get_node_or_null("SwarmRenderer3D") as SwarmRenderer3D
 	if renderer == null:
 		renderer = SwarmRenderer3D.new()
@@ -865,6 +875,7 @@ func _ready() -> void:
 	_enter_title_state()
 	renderer.sync_from_engine(engine)
 	_refresh_hud(true)
+	update_checker.check_for_updates(false)
 
 
 func _exit_tree() -> void:
@@ -874,6 +885,11 @@ func _exit_tree() -> void:
 			account_manager.sync_now()
 		account_manager.dispose()
 		account_manager = null
+	if update_checker != null:
+		if update_checker.status_changed.is_connected(_on_update_status_changed):
+			update_checker.status_changed.disconnect(_on_update_status_changed)
+		update_checker.dispose()
+		update_checker = null
 	_stage_buttons.clear()
 	_result_star_icons.clear()
 	_gate_prev_flash.clear()
@@ -1304,6 +1320,18 @@ func _build_title_overlay(parent: Control) -> void:
 	emblem_box.add_child(lbl_cannon)
 
 	# Bottom-center ONE big glowing golden tactile PLAY button (>= 60px tall, >= 236px wide!)
+	_title_update_banner = AppUpdateCheckerScript.UpdateBanner.new()
+	_title_update_banner.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+	_title_update_banner.offset_left = 10
+	_title_update_banner.offset_right = -10
+	_title_update_banner.offset_top = -246
+	_title_update_banner.offset_bottom = -182
+	_title_update_banner.update_now_pressed.connect(_on_update_now_pressed)
+	_title_update_banner.later_pressed.connect(_on_update_later_pressed)
+	_title_root.add_child(_title_update_banner)
+	if update_checker != null:
+		_title_update_banner.sync_from_checker(update_checker)
+
 	var play_wrap := CenterContainer.new()
 	play_wrap.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
 	play_wrap.anchor_top = 0.76
@@ -1665,8 +1693,8 @@ func _build_pause_modal(parent: Control) -> void:
 	_pause_modal.set_anchors_preset(Control.PRESET_CENTER)
 	_pause_modal.offset_left = -168
 	_pause_modal.offset_right = 168
-	_pause_modal.offset_top = -260
-	_pause_modal.offset_bottom = 260
+	_pause_modal.offset_top = -286
+	_pause_modal.offset_bottom = 286
 	_pause_modal.add_theme_stylebox_override("panel", _make_panel_style(Color(0.04, 0.08, 0.18, 0.97), Color(0.36, 0.82, 1.0, 0.84), 16, 14, 12, 2))
 	_pause_modal.visible = false
 	parent.add_child(_pause_modal)
@@ -1719,6 +1747,11 @@ func _build_pause_modal(parent: Control) -> void:
 	_btn_pause_perf.name = "PerfToggleBtn"
 	_btn_pause_perf.pressed.connect(_on_perf_toggle_pressed)
 	vbox.add_child(_btn_pause_perf)
+
+	_btn_pause_updates = _make_touch_button("CHECK FOR UPDATES · v%s" % AppUpdateCheckerScript.APP_VERSION, Color(0.10, 0.26, 0.46), Vector2(44, 46), 12, 11)
+	_btn_pause_updates.name = "CheckUpdatesBtn"
+	_btn_pause_updates.pressed.connect(_on_check_updates_pressed)
+	vbox.add_child(_btn_pause_updates)
 
 	_btn_pause_restart = _make_touch_button("RESTART", Color(0.56, 0.34, 0.08), Vector2(0, 46), 14, 11)
 	_btn_pause_restart.name = "PauseRestartBtn"
@@ -2548,6 +2581,10 @@ func _refresh_pause_modal() -> void:
 	_btn_pause_quality.text = "GFX: %s" % renderer.get_quality_name().to_upper()
 	_btn_pause_sound.text = "SOUND: OFF" if audio_synth.muted else "SOUND: ON"
 	_btn_pause_perf.text = "PERF HUD: ON" if _show_perf_pill else "PERF HUD: OFF"
+	if _btn_pause_updates != null and update_checker != null:
+		_btn_pause_updates.text = update_checker.get_settings_button_text()
+	if _title_update_banner != null and update_checker != null:
+		_title_update_banner.sync_from_checker(update_checker)
 
 
 func _refresh_sound_icons() -> void:
@@ -2768,3 +2805,29 @@ func _make_panel_style(bg: Color, border: Color, radius: int = 10, pad_x: int = 
 	sb.content_margin_top = pad_y
 	sb.content_margin_bottom = pad_y
 	return sb
+
+
+func _on_update_status_changed(_snapshot: Dictionary) -> void:
+	if _btn_pause_updates != null and update_checker != null:
+		_btn_pause_updates.text = update_checker.get_settings_button_text()
+	if _title_update_banner != null and update_checker != null:
+		_title_update_banner.sync_from_checker(update_checker)
+
+
+func _on_check_updates_pressed() -> void:
+	if update_checker == null:
+		return
+	if update_checker.has_pending_update():
+		update_checker.open_store_url()
+	else:
+		update_checker.check_for_updates(true)
+
+
+func _on_update_now_pressed() -> void:
+	if update_checker != null:
+		update_checker.open_store_url()
+
+
+func _on_update_later_pressed() -> void:
+	if update_checker != null:
+		update_checker.snooze_version()
