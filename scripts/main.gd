@@ -10,6 +10,9 @@ extends Node3D
 ##   parabolic spinning gold coins + arrival sparkles, fanned dark-ink comic pops,
 ##   and pure-icon animated white+gold gloved ghost drag hand with dashed golden arc.
 
+const AccountManagerScript := preload("res://scripts/account_manager.gd")
+const AccountModalScript := preload("res://scripts/account_modal.gd")
+
 const TOP_HUD_HEIGHT := 48.0
 const BOT_HUD_HEIGHT := 56.0
 const HUD_TOP_MARGIN := 4.0
@@ -23,6 +26,7 @@ const STATE_RESULT := 2
 var engine: SwarmEngine
 var renderer: SwarmRenderer3D
 var audio_synth: AudioSynth
+var account_manager: AccountManagerScript
 
 # Simulation & state
 var _state: int = STATE_TITLE
@@ -69,6 +73,7 @@ var _title_root: Control
 var _title_top_bar: Control
 var _btn_play: Button
 var _btn_title_stages: Button
+var _btn_title_account: AccountModalScript.AccountAvatarPill
 var _btn_title_sound: Button
 var _title_sound_icon: VectorIcon
 var _btn_title_settings: Button
@@ -112,12 +117,15 @@ var _btn_stage_endless: Button
 var _pause_modal: PanelContainer
 var _lbl_pause_title: Label
 var _btn_pause_resume: Button
+var _btn_pause_account: Button
 var _btn_pause_stages: Button
 var _btn_pause_quality: Button
 var _btn_pause_sound: Button
 var _btn_pause_perf: Button
 var _btn_pause_restart: Button
 var _btn_pause_title: Button
+
+var _account_modal: AccountModalScript
 
 var _result_modal: PanelContainer
 var _result_star_icons: Array[VectorIcon] = []
@@ -825,6 +833,17 @@ func _ready() -> void:
 	engine = SwarmEngine.new()
 	_load_engine_save()
 
+	account_manager = AccountManagerScript.new()
+	account_manager.setup(
+		"swarmcannon-godot3d",
+		Callable(self, "_account_read_local"),
+		Callable(self, "_account_write_local"),
+		Callable(self, "_account_summarize"),
+		Callable(self, "_account_merge"),
+		Callable(self, "_account_sanitize")
+	)
+	account_manager.attach_http_host(self)
+
 	renderer = get_node_or_null("SwarmRenderer3D") as SwarmRenderer3D
 	if renderer == null:
 		renderer = SwarmRenderer3D.new()
@@ -850,11 +869,25 @@ func _ready() -> void:
 
 func _exit_tree() -> void:
 	_save_engine_progress()
+	if account_manager != null:
+		if account_manager.is_signed_in():
+			account_manager.sync_now()
+		account_manager.dispose()
+		account_manager = null
 	_stage_buttons.clear()
 	_result_star_icons.clear()
 	_gate_prev_flash.clear()
 	_gate_pop_cd.clear()
 	engine = null
+
+
+func _notification(what: int) -> void:
+	if engine == null:
+		return
+	if what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_WM_CLOSE_REQUEST:
+		_save_engine_progress()
+		if account_manager != null and account_manager.is_signed_in():
+			account_manager.sync_now()
 
 
 # =============================================================================
@@ -903,6 +936,15 @@ func open_pause_menu() -> void:
 	_pointer_dragging = false
 
 
+func open_account_modal() -> void:
+	if _account_modal == null:
+		return
+	_close_all_modals_only()
+	_account_modal.open_modal()
+	_modal_backdrop.visible = true
+	_pointer_dragging = false
+
+
 func close_modals() -> void:
 	_close_all_modals_only()
 	if _state == STATE_RESULT:
@@ -921,6 +963,8 @@ func get_button_screen_center(kind: String) -> Vector2:
 			return _rect_center(_btn_title_sound if _state == STATE_TITLE else _btn_sound)
 		"pause", "menu", "settings":
 			return _rect_center(_btn_title_settings if _state == STATE_TITLE else _btn_pause)
+		"account":
+			return _rect_center(_btn_title_account if _state == STATE_TITLE else _btn_pause_account)
 		"stages", "stage_select":
 			return _rect_center(_btn_title_stages if _state == STATE_TITLE else _btn_pause_stages)
 		"next", "next_stage":
@@ -1163,6 +1207,7 @@ func _build_hud() -> void:
 	_build_stage_select_modal(_ui_root)
 	_build_pause_modal(_ui_root)
 	_build_result_modal(_ui_root)
+	_build_account_modal(_ui_root)
 
 
 func _build_title_overlay(parent: Control) -> void:
@@ -1200,6 +1245,12 @@ func _build_title_overlay(parent: Control) -> void:
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	top_row.add_child(spacer)
+
+	_btn_title_account = AccountModalScript.AccountAvatarPill.new()
+	_btn_title_account.setup_pill("TitleAccountBtn", Vector2(46, 46))
+	_btn_title_account.pressed.connect(open_account_modal)
+	_btn_title_account.refresh_from_manager(account_manager)
+	top_row.add_child(_btn_title_account)
 
 	_btn_title_sound = _make_icon_pill_button("TitleSoundBtn", Color(0.08, 0.16, 0.34, 0.88), Color(0.46, 0.82, 1.0, 0.82), Vector2(46, 46), 23)
 	_title_sound_icon = VectorIcon.new()
@@ -1614,8 +1665,8 @@ func _build_pause_modal(parent: Control) -> void:
 	_pause_modal.set_anchors_preset(Control.PRESET_CENTER)
 	_pause_modal.offset_left = -168
 	_pause_modal.offset_right = 168
-	_pause_modal.offset_top = -228
-	_pause_modal.offset_bottom = 228
+	_pause_modal.offset_top = -260
+	_pause_modal.offset_bottom = 260
 	_pause_modal.add_theme_stylebox_override("panel", _make_panel_style(Color(0.04, 0.08, 0.18, 0.97), Color(0.36, 0.82, 1.0, 0.84), 16, 14, 12, 2))
 	_pause_modal.visible = false
 	parent.add_child(_pause_modal)
@@ -1639,10 +1690,15 @@ func _build_pause_modal(parent: Control) -> void:
 	btn_close.pressed.connect(close_modals)
 	hdr.add_child(btn_close)
 
-	_btn_pause_resume = _make_touch_button("RESUME", Color(0.10, 0.56, 0.42), Vector2(0, 48), 15, 11)
+	_btn_pause_resume = _make_touch_button("RESUME", Color(0.10, 0.56, 0.42), Vector2(44, 48), 15, 11)
 	_btn_pause_resume.name = "ResumeBtn"
 	_btn_pause_resume.pressed.connect(close_modals)
 	vbox.add_child(_btn_pause_resume)
+
+	_btn_pause_account = _make_touch_button("ACCOUNT: Guest · Local Save", Color(0.12, 0.30, 0.56), Vector2(44, 48), 13, 11)
+	_btn_pause_account.name = "PauseAccountBtn"
+	_btn_pause_account.pressed.connect(open_account_modal)
+	vbox.add_child(_btn_pause_account)
 
 	_btn_pause_stages = _make_touch_button("STAGES", Color(0.14, 0.34, 0.64), Vector2(0, 46), 14, 11)
 	_btn_pause_stages.name = "PauseStagesBtn"
@@ -1765,6 +1821,14 @@ func _build_result_modal(parent: Control) -> void:
 	btn_row.add_child(_btn_result_next)
 
 
+func _build_account_modal(parent: Control) -> void:
+	_account_modal = AccountModalScript.new()
+	parent.add_child(_account_modal)
+	_account_modal.setup_modal(account_manager)
+	_account_modal.closed.connect(close_modals)
+	_account_modal.account_changed.connect(_on_account_changed)
+
+
 # =============================================================================
 # STATE TRANSITIONS & PERSISTENCE COMPATIBILITY
 # =============================================================================
@@ -1786,6 +1850,8 @@ func _enter_title_state() -> void:
 	_last_phase = engine.phase if engine != null else -1
 	_sync_engine_trackers()
 	_refresh_sound_icons()
+	if _btn_title_account != null and account_manager != null:
+		_btn_title_account.refresh_from_manager(account_manager)
 
 
 func _start_stage(stage_num: int) -> void:
@@ -1823,6 +1889,7 @@ func _is_any_modal_open() -> bool:
 		(_stage_modal != null and _stage_modal.visible)
 		or (_pause_modal != null and _pause_modal.visible)
 		or (_result_modal != null and _result_modal.visible)
+		or (_account_modal != null and _account_modal.visible)
 	)
 
 
@@ -1833,6 +1900,8 @@ func _close_all_modals_only() -> void:
 		_pause_modal.visible = false
 	if _result_modal != null:
 		_result_modal.visible = false
+	if _account_modal != null:
+		_account_modal.visible = false
 	if _modal_backdrop != null:
 		_modal_backdrop.visible = false
 
@@ -2387,6 +2456,8 @@ func _on_stage_victory() -> void:
 	if engine.stage_number + 1 > _unlocked_stage:
 		_unlocked_stage = mini(11, engine.stage_number + 1)
 	_save_engine_progress()
+	if account_manager != null and account_manager.is_signed_in():
+		account_manager.sync_now()
 
 	_result_stars_row.visible = true
 	for i in 3:
@@ -2423,6 +2494,9 @@ func _on_stage_defeat() -> void:
 	_result_reward_pill.visible = (engine.stage_coins > 0)
 	_lbl_result_reward.text = "+%d" % engine.stage_coins
 	_btn_result_next.visible = false
+	_save_engine_progress()
+	if account_manager != null and account_manager.is_signed_in():
+		account_manager.sync_now()
 
 	_result_modal.visible = true
 	_modal_backdrop.visible = true
@@ -2469,6 +2543,8 @@ func _refresh_pause_modal() -> void:
 	_btn_pause_resume.visible = in_play
 	_btn_pause_restart.visible = in_play
 	_btn_pause_title.visible = in_play
+	if _btn_pause_account != null and account_manager != null:
+		_btn_pause_account.text = "ACCOUNT: %s" % account_manager.get_compact_status_text()
 	_btn_pause_quality.text = "GFX: %s" % renderer.get_quality_name().to_upper()
 	_btn_pause_sound.text = "SOUND: OFF" if audio_synth.muted else "SOUND: ON"
 	_btn_pause_perf.text = "PERF HUD: ON" if _show_perf_pill else "PERF HUD: OFF"
@@ -2531,6 +2607,107 @@ func _on_colossus_pressed() -> bool:
 			_spawn_styled_pop(engine.cannon_x, SwarmEngine.CANNON_Y - 56.0, "COLOSSUS!", "colossus")
 		_refresh_hud(false)
 	return launched
+
+
+func _on_account_changed() -> void:
+	if _btn_title_account != null and account_manager != null:
+		_btn_title_account.refresh_from_manager(account_manager)
+	_refresh_stage_select_cards()
+	_refresh_pause_modal()
+	_refresh_hud(false)
+
+
+# =============================================================================
+# GAME ACCOUNT SAVE ADAPTER (Preserves user://swarmcannon_save.json + Live Reload)
+# =============================================================================
+func _account_read_local() -> Dictionary:
+	if engine == null:
+		return {}
+	var data := engine.get_save_data()
+	data["unlocked_stage"] = maxi(int(data.get("unlocked_stage", 1)), _unlocked_stage)
+	var stars: Dictionary = data.get("stage_stars", {})
+	for k in _stage_stars.keys():
+		var sk := str(k)
+		stars[sk] = maxi(int(stars.get(sk, 0)), int(_stage_stars[k]))
+	data["stage_stars"] = stars
+	return data
+
+
+func _account_write_local(data: Dictionary) -> void:
+	if engine == null:
+		return
+	var clean := _account_sanitize(data)
+	engine.apply_save_data(clean)
+	_unlocked_stage = maxi(1, engine.unlocked_stage)
+	_stage_stars.clear()
+	for k in engine.stage_stars.keys():
+		_stage_stars[int(k)] = clampi(int(engine.stage_stars[k]), 0, 3)
+	engine.save_progress()
+	_refresh_stage_select_cards()
+	_refresh_hud(false)
+
+
+func _account_sanitize(raw: Dictionary) -> Dictionary:
+	var bs_out := {}
+	var raw_bs: Variant = raw.get("best_scores", {})
+	if raw_bs is Dictionary:
+		for k in (raw_bs as Dictionary).keys():
+			bs_out[str(k)] = maxi(0, int((raw_bs as Dictionary)[k]))
+	var ss_out := {}
+	var raw_ss: Variant = raw.get("stage_stars", {})
+	if raw_ss is Dictionary:
+		for k in (raw_ss as Dictionary).keys():
+			ss_out[str(k)] = clampi(int((raw_ss as Dictionary)[k]), 0, 3)
+	return {
+		"version": 1,
+		"unlocked_stage": maxi(1, int(raw.get("unlocked_stage", 1))),
+		"coins": maxi(0, int(raw.get("coins", 0))),
+		"best_scores": bs_out,
+		"stage_stars": ss_out,
+		"cannon_level": maxi(1, int(raw.get("cannon_level", 1))),
+		"fire_rate_level": maxi(1, int(raw.get("fire_rate_level", 1))),
+		"mob_power_level": maxi(1, int(raw.get("mob_power_level", 1))),
+	}
+
+
+func _account_summarize(data: Dictionary) -> Dictionary:
+	var stg := maxi(1, int(data.get("unlocked_stage", 1)))
+	var coins := maxi(0, int(data.get("coins", 0)))
+	var total_stars := 0
+	var ss: Variant = data.get("stage_stars", {})
+	if ss is Dictionary:
+		for v in (ss as Dictionary).values():
+			total_stars += clampi(int(v), 0, 3)
+	var upg := maxi(1, int(data.get("cannon_level", 1))) + maxi(1, int(data.get("fire_rate_level", 1))) + maxi(1, int(data.get("mob_power_level", 1)))
+	var score := float(stg) * 1000.0 + float(total_stars) * 250.0 + float(upg) * 150.0 + float(coins)
+	var stg_lbl := "E%d" % (stg - 10) if stg > 10 else "1-%d" % stg
+	return {
+		"level_label": "Stage %s · %d★" % [stg_lbl, total_stars],
+		"currency_label": "%d Coins" % coins,
+		"secondary_label": "",
+		"progress_score": score,
+	}
+
+
+func _account_merge(local_save: Dictionary, remote_save: Dictionary) -> Dictionary:
+	var l := _account_sanitize(local_save)
+	var r := _account_sanitize(remote_save)
+	var merged_bs: Dictionary = (l["best_scores"] as Dictionary).duplicate(true)
+	for k in (r["best_scores"] as Dictionary).keys():
+		merged_bs[k] = maxi(int(merged_bs.get(k, 0)), int(r["best_scores"][k]))
+	var merged_ss: Dictionary = (l["stage_stars"] as Dictionary).duplicate(true)
+	for k in (r["stage_stars"] as Dictionary).keys():
+		merged_ss[k] = clampi(maxi(int(merged_ss.get(k, 0)), int(r["stage_stars"][k])), 0, 3)
+	return {
+		"version": 1,
+		"unlocked_stage": maxi(int(l["unlocked_stage"]), int(r["unlocked_stage"])),
+		"coins": maxi(int(l["coins"]), int(r["coins"])),
+		"best_scores": merged_bs,
+		"stage_stars": merged_ss,
+		"cannon_level": maxi(int(l["cannon_level"]), int(r["cannon_level"])),
+		"fire_rate_level": maxi(int(l["fire_rate_level"]), int(r["fire_rate_level"])),
+		"mob_power_level": maxi(int(l["mob_power_level"]), int(r["mob_power_level"])),
+	}
 
 
 # =============================================================================
